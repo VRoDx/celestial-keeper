@@ -1,0 +1,33 @@
+name: celestial-keeper
+on:
+  schedule:
+    # every 2 hours at minute 11 (UTC)
+    - cron: '11 */2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: celestial-keeper
+  cancel-in-progress: false
+
+jobs:
+  keep-alive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install requests websocket-client
+      - name: Run keeper
+        env:
+          COLAB_CREDS: ${{ secrets.COLAB_CREDS }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          APP_ENV_B64: ${{ secrets.APP_ENV_B64 }}
+          WD_ENV_B64: ${{ secrets.WD_ENV_B64 }}
+          LAVALINK_PW: ${{ secrets.LAVALINK_PW }}
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+        run: python keeper.py
