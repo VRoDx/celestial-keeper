@@ -237,7 +237,8 @@ def exec_code(a, code, timeout=240):
 HEALTH_CODE = '''
 import subprocess
 r = subprocess.run(["bash","-c",
- "curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/healthz; echo; "
+ "curl -s -m 5 -o /dev/null http://127.0.0.1:3000/ >/dev/null 2>&1 && echo API_UP || echo API_DOWN; "
+ "curl -s -m 5 -o /dev/null http://127.0.0.1:9000/ >/dev/null 2>&1 && echo GW_UP || echo GW_DOWN; "
  "pgrep -f 'discord-bot/src/index.js' >/dev/null && echo BOT_UP || echo BOT_DOWN; "
  "pgrep -f 'whatsdis/index.js' >/dev/null && echo WD_UP || echo WD_DOWN; "
  "pgrep -f 'db_dumper.sh' >/dev/null && echo DUMPER_UP || echo DUMPER_DOWN"],
