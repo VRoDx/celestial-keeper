@@ -197,7 +197,72 @@ if not (os.path.exists("/content/infra/Lavalink.jar") or os.path.exists("/conten
                  "https://github.com/lavalink-devs/Lavalink/releases/download/4.0.8/Lavalink.jar", t=900)
 mark(phase="deps_ok")
 
-# ---------- phase 9: boot ----------
+# ---------- phase 9: ensure fixed infra scripts (r13.2) ----------
+# streaming uploader (curl --data-binary OOMs on 2GB assets)
+open("/content/infra/upload_asset.py", "w").write(
+    '#!/usr/bin/env python3\n'
+    '"""upload_asset.py <file> <release_id> <asset_name> - stream upload."""\n'
+    'import http.client, os, sys\n'
+    'path, relid, name = sys.argv[1], sys.argv[2], sys.argv[3]\n'
+    "PAT = open('/content/infra/.pat_tmp').read().strip()\n"
+    'size = os.path.getsize(path)\n'
+    "conn = http.client.HTTPSConnection('uploads.github.com', timeout=7200)\n"
+    "conn.putrequest('POST', '/repos/VRoDx/celestial-bot1/releases/%s/assets?name=%s' % (relid, name))\n"
+    "conn.putheader('Authorization', 'token ' + PAT)\n"
+    "conn.putheader('Content-Type', 'application/octet-stream')\n"
+    "conn.putheader('Content-Length', str(size))\n"
+    "conn.putheader('User-Agent', 'celestial-snapshot-loop')\n"
+    'conn.endheaders()\n'
+    "with open(path, 'rb') as f:\n"
+    '    while True:\n'
+    '        chunk = f.read(8 * 1024 * 1024)\n'
+    '        if not chunk: break\n'
+    '        conn.send(chunk)\n'
+    'resp = conn.getresponse()\n'
+    "body = resp.read().decode('utf-8', 'replace')\n"
+    "print('HTTP', resp.status, body[:200])\n"
+    'sys.exit(0 if resp.status == 201 else 1)\n')
+os.chmod("/content/infra/upload_asset.py", 0o755)
+# only overwrite snapshot_loop.sh if the old (curl-based, buggy) one is present
+try:
+    loop_src = open("/content/infra/snapshot_loop.sh").read()
+except Exception:
+    loop_src = ""
+if "upload_asset.py" not in loop_src:
+    open("/content/infra/snapshot_loop.sh", "w").write(
+        '#!/bin/bash\n'
+        '# snapshot_loop.sh r13.2 - every 12h snapshot -> prod-snapshot-auto (python uploader)\n'
+        'PAT=$(sed -n "s/^AUTH=\'Authorization: token \\(.*\\)\'/\\1/p" /content/infra/dl_snapshot.sh)\n'
+        'REPO=VRoDx/celestial-bot1; TAG=prod-snapshot-auto\n'
+        'LOG=/content/logs/snapshot_loop.log\n'
+        'log(){ echo "[$(date -u +%FT%TZ)] $*" >> "$LOG"; }\n'
+        'upload_snapshot(){\n'
+        '  echo "$PAT" > /content/infra/.pat_tmp; chmod 600 /content/infra/.pat_tmp\n'
+        '  REL=$(curl -s -H "Authorization: token $PAT" "https://api.github.com/repos/$REPO/releases/tags/$TAG")\n'
+        '  REL_ID=$(echo "$REL" | python3 -c "import json,sys; print(json.load(sys.stdin).get(\'id\',\'\'))" 2>/dev/null)\n'
+        '  if [ -z "$REL_ID" ]; then\n'
+        '    REL_ID=$(curl -s -X POST -H "Authorization: token $PAT" "https://api.github.com/repos/$REPO/releases" -d \'{"tag_name":"\'$TAG\'","name":"prod-snapshot-auto","body":"rolling auto snapshot"}\' | python3 -c "import json,sys; print(json.load(sys.stdin).get(\'id\',\'\'))" 2>/dev/null)\n'
+        '  fi\n'
+        '  for AID in $(echo "$REL" | python3 -c "import json,sys\\nd=json.load(sys.stdin)\\nfor a in d.get(\'assets\',[]): print(a[\'id\'])" 2>/dev/null); do curl -s -X DELETE -H "Authorization: token $PAT" "https://api.github.com/repos/$REPO/releases/assets/$AID" >/dev/null; done\n'
+        '  if python3 /content/infra/upload_asset.py "$1" "$REL_ID" app-snapshot.tar.gz >> "$LOG" 2>&1; then\n'
+        '    sha256sum "$1" | awk \'{print $1"  app-snapshot.tar.gz"}\' > /content/snapshots/auto.sha256\n'
+        '    curl -s -X POST -H "Authorization: token $PAT" -H "Content-Type: text/plain" --data-binary "@/content/snapshots/auto.sha256" "https://uploads.github.com/repos/$REPO/releases/$REL_ID/assets?name=app-snapshot.tar.gz.sha256" >/dev/null\n'
+        '    rm -f "$1" /content/infra/.pat_tmp; log "upload OK"; return 0\n'
+        '  else rm -f /content/infra/.pat_tmp; log "upload FAILED"; return 1; fi\n'
+        '}\n'
+        'while true; do\n'
+        '  if pg_isready -h 127.0.0.1 -p 5432 -q 2>/dev/null && pgrep -f \'discord-bot/src/index.js\' >/dev/null; then\n'
+        '    rm -f /content/snapshots/app-snapshot-auto.tar.gz\n'
+        '    cd /content && tar -czf /content/snapshots/app-snapshot-auto.tar.gz --exclude=\'celestial-app/.env\' --exclude=\'celestial-app/.env.*\' --exclude=\'__pycache__\' --exclude=\'infra/restore_worker.py\' --exclude=\'infra/dl_snapshot.sh\' --exclude=\'infra/.pgpass_celestial\' --exclude=\'infra/application.yml\' --exclude=\'infra/db_dumper.pid\' --exclude=\'infra/.pat_tmp\' --exclude=\'*.bak*\' --exclude=\'*.tar.gz\' --exclude=\'whatsdis/node_modules\' --exclude=\'whatsdis/.env*\' --exclude=\'whatsdis/bot.lock\' --exclude=\'whatsdis/bot.pid\' --exclude=\'whatsdis/daemon.pid\' --exclude=\'whatsdis/whatsapp-qr.png\' --exclude=\'whatsdis/*.log\' --exclude=\'whatsdis/tmp\' celestial-app infra whatsdis 2>>"$LOG"\n'
+        '    SZ=$(stat -c%s /content/snapshots/app-snapshot-auto.tar.gz 2>/dev/null || echo 0)\n'
+        '    log "snapshot built: $SZ"; [ "$SZ" -gt 1500000000 ] && upload_snapshot /content/snapshots/app-snapshot-auto.tar.gz\n'
+        '  fi\n'
+        '  sleep 43200\n'
+        'done\n')
+    os.chmod("/content/infra/snapshot_loop.sh", 0o755)
+    mark(phase="snaploop_upgraded")
+
+# ---------- phase 9b: boot ----------
 rc, out = sh("bash /content/infra/boot_all.sh > /content/logs/boot_first.log 2>&1; "
              "echo BOOT_RC=$?", t=300)
 mark(phase="booted", rc=rc)
